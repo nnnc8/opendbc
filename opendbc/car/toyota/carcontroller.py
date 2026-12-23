@@ -10,7 +10,7 @@ from opendbc.car.secoc import add_mac, build_sync_mac
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.toyota import toyotacan
 from opendbc.car.toyota.values import CAR, STATIC_DSU_MSGS, NO_STOP_TIMER_CAR, TSS2_CAR, \
-                                        CarControllerParams, ToyotaFlags, \
+                                        CarControllerParams, ToyotaFlags, DASH_CHIME_ALERTS, \
                                         UNSUPPORTED_DSU_CAR, RADAR_ACC_CAR
 from opendbc.can import CANPacker
 
@@ -31,12 +31,37 @@ MAX_PITCH_COMPENSATION = 1.5  # m/s^2
 # EPS faults if you apply torque while the steering rate is above 100 deg/s for too long
 MAX_STEER_RATE = 100  # deg/s
 MAX_STEER_RATE_FRAMES = 18  # tx control frames needed before torque can be cut
+# panda blocks a cut that comes sooner than MAX_STEER_RATE_FRAMES, so only the rate can be lower
+EARLY_CUT_STEER_RATE = 80  # deg/s
 
 # EPS allows user torque above threshold for 50 frames before permanently faulting
 MAX_USER_TORQUE = 500
 
 # resume, lead, and lane lines hysteresis
 UI_HYSTERESIS_TIME = 1.  # seconds
+
+DASH_CHIME_FRAMES = int(0.5 / DT_CTRL)
+
+# Coast mode: at cruising speed, slow down without the brakes until the request is this large
+COAST_MODE_MIN_SPEED = 15.  # m/s
+COAST_MODE_LEAD = -0.10  # m/s^2
+COAST_MODE_NO_LEAD = ([15., 30.], [-0.24, -0.40])  # m/s^2, 0.1 more than the car loses by rolling freely
+COAST_MODE_HYSTERESIS = 0.04  # m/s^2
+COAST_MODE_MAX_OVERSPEED = 5. / 3.6  # m/s, over the set speed
+
+
+def update_permit_braking(permit_braking, accel, v_ego, v_cruise, lead_visible, coast_mode):
+  brake_on, brake_off = 0.2, 0.3
+  if coast_mode and v_ego > COAST_MODE_MIN_SPEED and v_ego < v_cruise + COAST_MODE_MAX_OVERSPEED:
+    brake_on = COAST_MODE_LEAD if lead_visible else float(np.interp(v_ego, *COAST_MODE_NO_LEAD))
+    brake_off = brake_on + COAST_MODE_HYSTERESIS
+
+  if accel < brake_on:
+    return True
+  if accel > brake_off:
+    return False
+  return permit_braking
+
 
 def get_long_tune(CP, params):
   _ = CP
@@ -55,6 +80,9 @@ class CarController(CarControllerBase):
     self.last_torque = 0
     self.last_angle = 0
     self.alert_active = False
+    self.dash_chime_alert = False
+    self.dash_chime_frames = 0
+    self.max_steer_rate = EARLY_CUT_STEER_RATE if self.CP.flags & ToyotaFlags.EARLY_STEER_CUT.value else MAX_STEER_RATE
     # self.last_standstill = False
     self.standstill_req = False
     self.permit_braking = True
@@ -114,8 +142,8 @@ class CarController(CarControllerBase):
     new_torque = int(round(actuators.torque * self.params.STEER_MAX))
     apply_torque = apply_meas_steer_torque_limits(new_torque, self.last_torque, CS.out.steeringTorqueEps, self.params)
 
-    # >100 degree/sec steering fault prevention
-    self.steer_rate_counter, apply_steer_req = common_fault_avoidance(abs(CS.out.steeringRateDeg) >= MAX_STEER_RATE, lat_active,
+    # steering fault prevention
+    self.steer_rate_counter, apply_steer_req = common_fault_avoidance(abs(CS.out.steeringRateDeg) >= self.max_steer_rate, lat_active,
                                                                       self.steer_rate_counter, MAX_STEER_RATE_FRAMES)
 
     if not lat_active:
@@ -272,10 +300,12 @@ class CarController(CarControllerBase):
         # Along with rate limiting positive jerk above, this greatly improves gas response time
         # Consider the net acceleration request that the PCM should be applying (pitch included)
         net_acceleration_request_min = min(actuators.accel + accel_due_to_pitch, net_acceleration_request)
-        if net_acceleration_request_min < 0.2 or stopping or not CC.longActive:
+        if stopping or not CC.longActive:
           self.permit_braking = True
-        elif net_acceleration_request_min > 0.3:
-          self.permit_braking = False
+        else:
+          self.permit_braking = update_permit_braking(self.permit_braking, net_acceleration_request_min, CS.out.vEgo,
+                                                      CS.out.cruiseState.speed, hud_control.leadVisible,
+                                                      self.CP.flags & ToyotaFlags.COAST_MODE.value)
 
         pcm_accel_cmd = float(np.clip(pcm_accel_cmd, self.params.ACCEL_MIN, self.params.ACCEL_MAX))
 
@@ -322,8 +352,17 @@ class CarController(CarControllerBase):
         # forcing the pcm to disengage causes a bad fault sound so play a good sound instead
         send_ui = True
 
+      # each reminder beeps once, however long its alert stays on the screen
+      dash_chime_alert = bool(self.CP.flags & ToyotaFlags.DASH_CHIME.value) and hud_control.audibleAlert in DASH_CHIME_ALERTS
+      if dash_chime_alert and not self.dash_chime_alert:
+        self.dash_chime_frames = DASH_CHIME_FRAMES
+        send_ui = True
+      self.dash_chime_alert = dash_chime_alert
+      chime = pcm_cancel_cmd or self.dash_chime_frames > 0
+      self.dash_chime_frames = max(self.dash_chime_frames - 1, 0)
+
       if self.frame % 20 == 0 or send_ui:
-        can_sends.append(toyotacan.create_ui_command(self.packer, steer_alert, pcm_cancel_cmd, hud_control.leftLaneVisible,
+        can_sends.append(toyotacan.create_ui_command(self.packer, steer_alert, chime, hud_control.leftLaneVisible,
                                                      hud_control.rightLaneVisible, hud_control.leftLaneDepart,
                                                      hud_control.rightLaneDepart, lat_active, CS.lkas_hud))
 

@@ -106,6 +106,8 @@ class CarState(CarStateBase):
                         cp.vl["BODY_CONTROL_STATE"]["DOOR_OPEN_RL"], cp.vl["BODY_CONTROL_STATE"]["DOOR_OPEN_RR"]])
     ret.seatbeltUnlatched = cp.vl["BODY_CONTROL_STATE"]["SEATBELT_DRIVER_UNLATCHED"] != 0
     ret.parkingBrake = cp.vl["BODY_CONTROL_STATE"]["PARKING_BRAKE"] == 1
+    ret.meterDimmed = cp.vl["BODY_CONTROL_STATE"]["METER_DIMMED"] == 1
+    ret.meterBrightness = min(int(cp.vl["BODY_CONTROL_STATE_2"]["METER_SLIDER_BRIGHTNESS_PCT"]), 100)
 
     ret.brakePressed = cp.vl["BRAKE_MODULE"]["BRAKE_PRESSED"] != 0
     #ret.brakeHoldActive = cp.vl["ESP_CONTROL"]["BRAKE_HOLD_ACTIVE"] == 1
