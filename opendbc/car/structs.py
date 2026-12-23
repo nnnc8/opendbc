@@ -29,4 +29,7 @@ class TopFlags:
   ToyotaExperimentalMode = 2 ** 10
   ToyotaDriveMode = 2 ** 11
   ToyotaBrakeHoldOnPress = 2 ** 12
+  ToyotaDashChime = 2 ** 13
+  ToyotaCoastMode = 2 ** 14
+  ToyotaEarlySteerCut = 2 ** 15
   ToyotaBrakeHoldGuarded = 2 ** 16

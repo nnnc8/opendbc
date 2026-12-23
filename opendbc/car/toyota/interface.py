@@ -212,6 +212,15 @@ class CarInterface(CarInterfaceBase):
     if top_params & structs.TopFlags.ToyotaDriveMode:
       ret.flags |= ToyotaFlags.DRIVE_MODE.value
 
+    if top_params & structs.TopFlags.ToyotaDashChime and candidate != CAR.TOYOTA_PRIUS_V:
+      ret.flags |= ToyotaFlags.DASH_CHIME.value
+
+    if top_params & structs.TopFlags.ToyotaCoastMode:
+      ret.flags |= ToyotaFlags.COAST_MODE.value
+
+    if top_params & structs.TopFlags.ToyotaEarlySteerCut:
+      ret.flags |= ToyotaFlags.EARLY_STEER_CUT.value
+
     return ret
 
   @staticmethod

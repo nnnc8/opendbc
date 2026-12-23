@@ -242,6 +242,10 @@ struct CarState {
   brakeholdGovernor @68 :Bool;
   accelProfile @69 :UInt8;
 
+  # instrument cluster lighting, the brightness is the driver's dimmer setting
+  meterDimmed @70 :Bool;
+  meterBrightness @71 :UInt8;  # percent
+
   struct WheelSpeeds {
     # optional wheel speeds
     fl @0 :Float32;
