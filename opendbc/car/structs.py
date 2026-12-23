@@ -29,3 +29,4 @@ class TopFlags:
   ToyotaExperimentalMode = 2 ** 10
   ToyotaDriveMode = 2 ** 11
   ToyotaBrakeHoldOnPress = 2 ** 12
+  ToyotaBrakeHoldGuarded = 2 ** 16
