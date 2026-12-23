@@ -200,6 +200,9 @@ class CarInterface(CarInterfaceBase):
     if top_params & structs.TopFlags.ToyotaAutoBrakeHold:
       ret.flags |= ToyotaFlags.AUTO_BRAKE_HOLD.value
 
+    if top_params & structs.TopFlags.ToyotaBrakeHoldOnPress:
+      ret.flags |= ToyotaFlags.BRAKE_HOLD_ON_PRESS.value
+
     if top_params & structs.TopFlags.ToyotaExperimentalMode:
       ret.flags |= ToyotaFlags.EXPERIMENTAL_MODE.value
 

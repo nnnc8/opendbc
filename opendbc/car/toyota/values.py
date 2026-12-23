@@ -86,6 +86,8 @@ class ToyotaFlags(IntFlag):
   AUTO_BRAKE_HOLD = 2 ** 21
   EXPERIMENTAL_MODE = 2 ** 22
   DRIVE_MODE = 2 ** 23
+  # the brake hold waits for the driver to press the brake harder, instead of coming on by itself after a stop
+  BRAKE_HOLD_ON_PRESS = 2 ** 24
 
 
 def dbc_dict(pt, radar):

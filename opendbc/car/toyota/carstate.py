@@ -1,4 +1,5 @@
 import copy
+from collections import deque
 
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, DT_CTRL, create_button_events, structs
@@ -22,6 +23,13 @@ TEMP_STEER_FAULTS = (0, 9, 11, 21, 25)
 # - lka/lta msg drop out: 3 (recoverable)
 # - prolonged high driver torque: 17 (permanent)
 PERM_STEER_FAULTS = (3, 17)
+
+# after reverse or park, the automatic brake hold comes back once the car has gone faster than this
+BRAKEHOLD_REARM_SPEED = 15. * CV.KPH_TO_MS
+# or the driver asks for it by pressing the brake this much harder, this quickly, once stopped. on a recorded 2019 Altis
+# Hybrid the force changed by at most 400 N in that time in ordinary stops, and a firm press reached 6400 N
+BRAKEHOLD_PRESS_FORCE = 1500.  # N
+BRAKEHOLD_PRESS_FRAMES = 50
 
 
 class AccelPersonality:
@@ -89,6 +97,11 @@ class CarState(CarStateBase):
     self.reset_brakehold = False
     self.prev_brakePressed = True
     self.slope_angle = 0.0
+    self.brakehold_on_press = bool(self.CP.flags & ToyotaFlags.BRAKE_HOLD_ON_PRESS.value)
+    self.brakehold_active = False
+    self.brakehold_manoeuvring = True
+    self.brakehold_openpilot_stop = False
+    self.brakehold_forces = deque(maxlen=BRAKEHOLD_PRESS_FRAMES)
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -307,17 +320,47 @@ class CarState(CarStateBase):
                                            ret.cruiseState.enabled and (ret.gearShifter not in (self.GearShifter.reverse,
                                            self.GearShifter.park))
       self.slope_angle = cp.vl["VSC1S07"]["ASLP"] # filtered pitch estimate from the car, negative is a downward slope
+      # read every time: the parser gives 0 the first time it's asked for a message, which would look like a hard press later
+      brake_force = cp.vl["BRAKE"]["BRAKE_FORCE"]
+
+      if ret.gearShifter in (self.GearShifter.reverse, self.GearShifter.park):
+        self.brakehold_manoeuvring = True
+      elif ret.vEgoRaw > BRAKEHOLD_REARM_SPEED or ret.cruiseState.enabled:
+        self.brakehold_manoeuvring = False
+
+      # openpilot brought the car to this stop: take over from it even if the driver never touches the brake
+      if not ret.standstill:
+        self.brakehold_openpilot_stop = False
+      elif ret.cruiseState.enabled:
+        self.brakehold_openpilot_stop = True
+
       if self.brakehold_condition_satisfied and self.slope_angle > -3:
-        if self.brakehold_condition_counter > self.time_to_brakehold and not self.reset_brakehold:
-          ret.brakeholdGovernor = True
+        # pressing the brake again lets go until the car has moved. the driver's foot is on the brake at that moment
+        if self.brakehold_active and ret.brakePressed and not self.prev_brakePressed:
+          self.reset_brakehold = True
+
+        if ret.brakePressed:
+          self.brakehold_forces.append(brake_force)
         else:
-          ret.brakeholdGovernor = False
+          self.brakehold_forces.clear()
+
+        stopped_long_enough = self.brakehold_condition_counter > self.time_to_brakehold
+        if self.reset_brakehold:
+          self.brakehold_active = False
+        elif self.brakehold_openpilot_stop:
+          self.brakehold_active |= stopped_long_enough
+        elif self.brakehold_on_press:
+          self.brakehold_active |= ret.brakePressed and brake_force - min(self.brakehold_forces) > BRAKEHOLD_PRESS_FORCE
+        else:
+          self.brakehold_active |= stopped_long_enough and ret.brakePressed and not self.brakehold_manoeuvring
 
         self.brakehold_condition_counter += 1
       else:
-        ret.brakeholdGovernor = False
+        self.brakehold_active = False
         self.reset_brakehold = False
         self.brakehold_condition_counter = 0
+        self.brakehold_forces.clear()
+      ret.brakeholdGovernor = self.brakehold_active
       self.prev_brakePressed = ret.brakePressed
 
     self.frame += 1
