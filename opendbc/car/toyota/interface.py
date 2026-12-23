@@ -200,11 +200,26 @@ class CarInterface(CarInterfaceBase):
     if top_params & structs.TopFlags.ToyotaAutoBrakeHold:
       ret.flags |= ToyotaFlags.AUTO_BRAKE_HOLD.value
 
+    if top_params & structs.TopFlags.ToyotaBrakeHoldOnPress:
+      ret.flags |= ToyotaFlags.BRAKE_HOLD_ON_PRESS.value
+
+    if top_params & structs.TopFlags.ToyotaBrakeHoldGuarded:
+      ret.flags |= ToyotaFlags.BRAKE_HOLD_GUARDED.value
+
     if top_params & structs.TopFlags.ToyotaExperimentalMode:
       ret.flags |= ToyotaFlags.EXPERIMENTAL_MODE.value
 
     if top_params & structs.TopFlags.ToyotaDriveMode:
       ret.flags |= ToyotaFlags.DRIVE_MODE.value
+
+    if top_params & structs.TopFlags.ToyotaDashChime and candidate != CAR.TOYOTA_PRIUS_V:
+      ret.flags |= ToyotaFlags.DASH_CHIME.value
+
+    if top_params & structs.TopFlags.ToyotaCoastMode:
+      ret.flags |= ToyotaFlags.COAST_MODE.value
+
+    if top_params & structs.TopFlags.ToyotaEarlySteerCut:
+      ret.flags |= ToyotaFlags.EARLY_STEER_CUT.value
 
     return ret
 

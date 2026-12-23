@@ -6,11 +6,15 @@ from enum import Enum, IntFlag
 from opendbc.car import Bus, CarSpecs, PlatformConfig, Platforms
 from opendbc.car.lateral import AngleSteeringLimits
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.structs import CarParams
+from opendbc.car.structs import CarControl, CarParams
 from opendbc.car.docs_definitions import CarFootnote, CarDocs, Column, CarParts, CarHarness, SupportType
 from opendbc.car.fw_query_definitions import FwQueryConfig, Request, StdQueries
 
 Ecu = CarParams.Ecu
+AudibleAlert = CarControl.HUDControl.AudibleAlert
+
+# the reminders that the instrument cluster plays with DASH_CHIME, soundd stays quiet for them
+DASH_CHIME_ALERTS = (AudibleAlert.prompt, AudibleAlert.refuse)
 MIN_ACC_SPEED = 19. * CV.MPH_TO_MS
 PEDAL_TRANSITION = 10. * CV.MPH_TO_MS
 
@@ -86,6 +90,16 @@ class ToyotaFlags(IntFlag):
   AUTO_BRAKE_HOLD = 2 ** 21
   EXPERIMENTAL_MODE = 2 ** 22
   DRIVE_MODE = 2 ** 23
+  # the brake hold waits for the driver to press the brake harder, instead of coming on by itself after a stop
+  BRAKE_HOLD_ON_PRESS = 2 ** 24
+  # the instrument cluster plays the short reminders
+  DASH_CHIME = 2 ** 25
+  # at cruising speed, small decelerations don't use the brakes
+  COAST_MODE = 2 ** 26
+  # guard against the EPS fault from a lower steering rate
+  EARLY_STEER_CUT = 2 ** 27
+  # the brake hold still comes on by itself, but not while parking, and pressing the brake again lets go of it
+  BRAKE_HOLD_GUARDED = 2 ** 28
 
 
 def dbc_dict(pt, radar):
