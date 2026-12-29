@@ -23,6 +23,7 @@ TEMP_STEER_FAULTS = (0, 9, 11, 21, 25)
 # - lka/lta msg drop out: 3 (recoverable)
 # - prolonged high driver torque: 17 (permanent)
 PERM_STEER_FAULTS = (3, 17)
+EPS_ACTIVE = 5  # follows the torque or angle that openpilot asks for
 
 # after reverse or park, the guarded brake hold comes back once the car has gone faster than this
 BRAKEHOLD_REARM_SPEED = 15. * CV.KPH_TO_MS
@@ -57,6 +58,9 @@ class CarState(CarStateBase):
     # Need to apply an offset as soon as the steering angle measurements are both received
     self.accurate_steer_angle_seen = False
     self.angle_offset = FirstOrderFilter(None, 60.0, DT_CTRL, initialized=False)
+
+    self.eps_state_signal = "LTA_STATE" if self.CP.steerControlType == SteerControlType.angle else "LKA_STATE"
+    self.eps_active = False
 
     self.lkas_button = 0
     self.distance_button = 0
@@ -228,6 +232,7 @@ class CarState(CarStateBase):
     # Check EPS LKA/LTA fault status
     ret.steerFaultTemporary = cp.vl["EPS_STATUS"]["LKA_STATE"] in TEMP_STEER_FAULTS
     ret.steerFaultPermanent = cp.vl["EPS_STATUS"]["LKA_STATE"] in PERM_STEER_FAULTS
+    self.eps_active = cp.vl["EPS_STATUS"][self.eps_state_signal] == EPS_ACTIVE
 
     if self.CP.steerControlType == SteerControlType.angle:
       ret.steerFaultTemporary = ret.steerFaultTemporary or cp.vl["EPS_STATUS"]["LTA_STATE"] in TEMP_STEER_FAULTS

@@ -100,6 +100,8 @@ class ToyotaFlags(IntFlag):
   EARLY_STEER_CUT = 2 ** 27
   # the brake hold still comes on by itself, but not while parking, and pressing the brake again lets go of it
   BRAKE_HOLD_GUARDED = 2 ** 28
+  # the lane icon in the instrument cluster is green while the EPS follows openpilot, otherwise white
+  CLUSTER_STEERING = 2 ** 29
 
 
 def dbc_dict(pt, radar):

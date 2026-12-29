@@ -215,6 +215,9 @@ class CarInterface(CarInterfaceBase):
     if top_params & structs.TopFlags.ToyotaDashChime and candidate != CAR.TOYOTA_PRIUS_V:
       ret.flags |= ToyotaFlags.DASH_CHIME.value
 
+    if top_params & structs.TopFlags.ToyotaClusterSteering and candidate != CAR.TOYOTA_PRIUS_V:
+      ret.flags |= ToyotaFlags.CLUSTER_STEERING.value
+
     if top_params & structs.TopFlags.ToyotaCoastMode:
       ret.flags |= ToyotaFlags.COAST_MODE.value
 

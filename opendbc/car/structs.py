@@ -33,3 +33,4 @@ class TopFlags:
   ToyotaCoastMode = 2 ** 14
   ToyotaEarlySteerCut = 2 ** 15
   ToyotaBrakeHoldGuarded = 2 ** 16
+  ToyotaClusterSteering = 2 ** 17

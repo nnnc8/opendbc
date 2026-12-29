@@ -20,17 +20,22 @@ class Car:
     self.parser = CANParser(DBC[car][Bus.pt], [("LKAS_HUD", 0), ("ACC_CONTROL", 0), ("STEERING_LKA", 0)], 0)
     self.nanos = 0
 
-  def step(self, alert=AudibleAlert.none, accel=0., v_ego=20., v_cruise=25., lead=False, steering_rate=0., stopping=False):
-    CC = structs.CarControl(enabled=True, latActive=True, longActive=True)
+  def step(self, alert=AudibleAlert.none, accel=0., v_ego=20., v_cruise=25., lead=False, steering_rate=0., stopping=False,
+           lat_active=True, driver_torque=0., eps_active=True, can_valid=True, depart=False):
+    CC = structs.CarControl(enabled=True, latActive=lat_active, longActive=True)
+    CC.hudControl.leftLaneVisible = CC.hudControl.rightLaneVisible = True
+    CC.hudControl.leftLaneDepart = depart
     CC.actuators.accel = accel
     CC.actuators.longControlState = LongCtrlState.stopping if stopping else LongCtrlState.pid
     CC.hudControl.audibleAlert = alert
     CC.hudControl.leadVisible = lead
-    out = structs.CarState(vEgo=v_ego, steeringRateDeg=steering_rate)
+    out = structs.CarState(vEgo=v_ego, steeringRateDeg=steering_rate, steeringTorque=driver_torque, canValid=can_valid)
     out.cruiseState.speed = v_cruise
+    self.CS.eps_active = eps_active
     self.CS.out = out.as_reader()
     self.nanos += int(1e7)
     _, msgs = self.CI.CC.update(CC.as_reader(), self.CS, self.nanos)
+    self.sent = msgs
     self.parser.update([(self.nanos, msgs)])
     return self.parser.vl, [m for m in msgs if m[0] == 0x412]
 
@@ -64,6 +69,68 @@ def test_dash_chime_repeats_for_a_new_alert():
 def test_no_dash_chime_by_default():
   car = Car()
   assert all(car.step(AudibleAlert.prompt)[0]["LKAS_HUD"]["TWO_BEEPS"] == 0 for _ in range(50))
+
+
+NOT_STEERING = [{"lat_active": False}, {"driver_torque": 600.}, {"eps_active": False}, {"can_valid": False}]
+GREEN = {"LKAS_STATUS": 2, "BARRIERS": 1, "LEFT_LINE": 1, "RIGHT_LINE": 1}
+WHITE = {"LKAS_STATUS": 1, "BARRIERS": 0, "LEFT_LINE": 2, "RIGHT_LINE": 2}
+
+
+class ClusterCar(Car):
+  shown = None
+
+  def hud(self, frames, **kwargs):
+    """Everything that the instrument cluster shows during these frames"""
+    seen = []
+    for _ in range(frames):
+      vl, sent = self.step(**kwargs)
+      now = {k: vl["LKAS_HUD"][k] for k in GREEN}
+      assert sent or now == self.shown  # changes go out right away
+      self.shown = now
+      if now not in seen[-1:]:
+        seen.append(now)
+    return seen
+
+
+def test_cluster_steering_turns_green_after_a_second():
+  car = ClusterCar(TopFlags.ToyotaClusterSteering)
+  assert car.hud(99) == [WHITE]
+  assert car.hud(1) == [GREEN]
+  assert car.hud(1000) == [GREEN]
+
+
+@pytest.mark.parametrize("reason", NOT_STEERING)
+def test_cluster_steering_turns_white_at_once(reason):
+  car = ClusterCar(TopFlags.ToyotaClusterSteering)
+  car.hud(200)
+  assert car.hud(1, **reason) == [WHITE]
+  # and doesn't flicker
+  assert car.hud(99) == [WHITE]
+  assert car.hud(1) == [GREEN]
+
+
+@pytest.mark.parametrize("reason", NOT_STEERING)
+def test_cluster_steering_stays_white(reason):
+  assert ClusterCar(TopFlags.ToyotaClusterSteering).hud(500, **reason) == [WHITE]
+
+
+def test_cluster_steering_keeps_the_lane_departure():
+  car = ClusterCar(TopFlags.ToyotaClusterSteering)
+  assert car.hud(300, depart=True)[-1] == GREEN | {"LEFT_LINE": 3}
+  assert car.hud(300, depart=True, lat_active=False)[-1] == WHITE | {"LEFT_LINE": 3}
+
+
+def test_cluster_steering_changes_nothing_else():
+  """The other messages are the same as without it, and without it nothing depends on the EPS"""
+  default, cluster = Car(), Car(TopFlags.ToyotaClusterSteering)
+  for frame in range(2000):
+    state = NOT_STEERING[frame // 100 % 4] if frame // 200 % 2 else {}
+    for car in (default, cluster):
+      car.step(**state)
+    assert [m for m in default.sent if m[0] != 0x412] == [m for m in cluster.sent if m[0] != 0x412]
+    assert bool([m for m in default.sent if m[0] == 0x412]) == (frame % 20 == 0)
+    hud = default.parser.vl["LKAS_HUD"]
+    assert (hud["LKAS_STATUS"], hud["LEFT_LINE"], hud["RIGHT_LINE"]) == (1, 1, 1)
 
 
 def test_permit_braking_is_unchanged_without_the_coast_mode():

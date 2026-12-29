@@ -42,6 +42,9 @@ UI_HYSTERESIS_TIME = 1.  # seconds
 
 DASH_CHIME_FRAMES = int(0.5 / DT_CTRL)
 
+# the lane icon only turns green after steering this long without a break, so it doesn't flicker. It turns white at once
+CLUSTER_STEERING_FRAMES = int(1. / DT_CTRL)
+
 # Coast mode: at cruising speed, slow down without the brakes until the request is this large
 COAST_MODE_MIN_SPEED = 15.  # m/s
 COAST_MODE_LEAD = -0.10  # m/s^2
@@ -82,6 +85,8 @@ class CarController(CarControllerBase):
     self.alert_active = False
     self.dash_chime_alert = False
     self.dash_chime_frames = 0
+    self.steering_frames = 0
+    self.cluster_steering = False if self.CP.flags & ToyotaFlags.CLUSTER_STEERING.value else None
     self.max_steer_rate = EARLY_CUT_STEER_RATE if self.CP.flags & ToyotaFlags.EARLY_STEER_CUT.value else MAX_STEER_RATE
     # self.last_standstill = False
     self.standstill_req = False
@@ -361,10 +366,17 @@ class CarController(CarControllerBase):
       chime = pcm_cancel_cmd or self.dash_chime_frames > 0
       self.dash_chime_frames = max(self.dash_chime_frames - 1, 0)
 
+      if self.cluster_steering is not None:
+        # what the EPS says counts, not what it was asked for
+        self.steering_frames = self.steering_frames + 1 if lat_active and CS.eps_active and CS.out.canValid else 0
+        cluster_steering = self.steering_frames >= CLUSTER_STEERING_FRAMES
+        send_ui |= cluster_steering != self.cluster_steering
+        self.cluster_steering = cluster_steering
+
       if self.frame % 20 == 0 or send_ui:
         can_sends.append(toyotacan.create_ui_command(self.packer, steer_alert, chime, hud_control.leftLaneVisible,
                                                      hud_control.rightLaneVisible, hud_control.leftLaneDepart,
-                                                     hud_control.rightLaneDepart, lat_active, CS.lkas_hud))
+                                                     hud_control.rightLaneDepart, lat_active, CS.lkas_hud, self.cluster_steering))
 
       if not self.CP.flags & ToyotaFlags.RADAR_FILTER.value and (self.frame % 100 == 0 or send_ui) \
          and (self.CP.enableDsu or self.CP.flags & ToyotaFlags.DISABLE_RADAR.value):
