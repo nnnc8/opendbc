@@ -10,12 +10,14 @@ from opendbc.car.toyota.values import CAR, DBC
 ButtonType = CarState.ButtonEvent.Type
 
 # what the camera of a Lexus NX sent for its lane departure alert. The message is there for 6 seconds after it was turned on
-OFF = {"LKAS_STATUS": 0, "LEFT_LINE": 0, "RIGHT_LINE": 0}
-TURNED_ON = {"LKAS_STATUS": 1, "LEFT_LINE": 2, "RIGHT_LINE": 2, "LDA_ON_MESSAGE": 1}
-ON = {"LKAS_STATUS": 1, "LEFT_LINE": 2, "RIGHT_LINE": 2}
-SEES_LINES = {"LKAS_STATUS": 1, "LEFT_LINE": 1, "RIGHT_LINE": 1}
-DEPARTS = {"LKAS_STATUS": 1, "LEFT_LINE": 3, "RIGHT_LINE": 1}
-UNAVAILABLE = {"LKAS_STATUS": 0, "LEFT_LINE": 2, "RIGHT_LINE": 2, "LDA_UNAVAILABLE": 1}
+OFF = {"LKAS_STATUS": 0, "LEFT_LINE": 0, "RIGHT_LINE": 0, "LDW_EXIST": 1}
+TURNED_ON = OFF | {"LKAS_STATUS": 1, "LEFT_LINE": 2, "RIGHT_LINE": 2, "LDA_ON_MESSAGE": 1}
+ON = OFF | {"LKAS_STATUS": 1, "LEFT_LINE": 2, "RIGHT_LINE": 2}
+SEES_LINES = OFF | {"LKAS_STATUS": 1, "LEFT_LINE": 1, "RIGHT_LINE": 1}
+DEPARTS = OFF | {"LKAS_STATUS": 1, "LEFT_LINE": 3, "RIGHT_LINE": 1}
+UNAVAILABLE = OFF | {"LEFT_LINE": 2, "RIGHT_LINE": 2, "LDA_UNAVAILABLE": 1}
+EMPTY: dict[str, int] = {}
+NOTHING = None  # the camera sends nothing
 
 
 class Camera:
@@ -32,7 +34,7 @@ class Camera:
       count = 0
       for i in range(100):
         self.nanos += int(1e7)
-        msgs = [self.packer.make_can_msg("LKAS_HUD", 2, values)] if i % 100 == 0 else []
+        msgs = [self.packer.make_can_msg("LKAS_HUD", 2, values)] if i % 100 == 0 and values is not NOTHING else []
         events = [be.pressed for be in self.CI.update([(self.nanos, msgs)]).buttonEvents if be.type == ButtonType.lkas]
         assert events in ([], [True, False])
         count += len(events) // 2
@@ -56,6 +58,19 @@ def test_no_press_at_the_start(first):
 @pytest.mark.parametrize("fault", LDA_FAULTS)
 def test_a_fault_is_no_press(fault):
   assert not any(Camera().send(ON, OFF | {fault: 1}, ON, OFF | {fault: 1}, OFF, ON))
+
+
+@pytest.mark.parametrize("first", [OFF, EMPTY, SEES_LINES, UNAVAILABLE])
+@pytest.mark.parametrize("seconds", [1, 3, 20])
+def test_the_camera_comes_back(seconds, first):
+  camera = Camera()
+  assert not any(camera.send(ON, ON, *[NOTHING] * seconds, first, OFF, OFF)[:-2])
+  # the button works again afterwards
+  assert camera.send(TURNED_ON, ON, OFF) == [1, 0, 1]
+
+
+def test_an_empty_message_is_no_press():
+  assert not any(Camera().send(ON, EMPTY, ON, EMPTY, OFF, ON))
 
 
 def test_turned_off_during_a_fault():

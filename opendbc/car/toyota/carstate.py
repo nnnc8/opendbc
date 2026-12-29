@@ -26,7 +26,9 @@ PERM_STEER_FAULTS = (3, 17)
 EPS_ACTIVE = 5  # follows the torque or angle that openpilot asks for
 
 # when the lane lines disappear together with one of these, the camera did it and not the driver
-LDA_FAULTS = ("LDA_UNAVAILABLE", "LDA_UNAVAILABLE_QUIET", "LDA_MALFUNCTION", "LDA_FRONT_CAMERA_BLOCKED", "ADJUSTING_CAMERA")
+LDA_FAULTS = ("LDA_UNAVAILABLE", "LDA_UNAVAILABLE_QUIET", "LDA_MALFUNCTION", "LDA_FRONT_CAMERA_BLOCKED", "ADJUSTING_CAMERA", "LDA_MESSAGES")
+# the camera sends the lane lines every second, and at once when something changes. After a longer gap it may have restarted
+LDA_MAX_GAP = 1.5e9  # ns
 
 # after reverse or park, the guarded brake hold comes back once the car has gone faster than this
 BRAKEHOLD_REARM_SPEED = 15. * CV.KPH_TO_MS
@@ -67,6 +69,7 @@ class CarState(CarStateBase):
 
     self.lkas_button = 0
     self.lda_lines = False
+    self.lda_nanos = 0
     self.distance_button = 0
 
     self.pcm_follow_distance = 0
@@ -311,9 +314,14 @@ class CarState(CarStateBase):
       if self.CP.carFingerprint in TSS2_CAR:
         # A press that turns it off only takes the lane lines away
         hud = cp_cam.vl["LKAS_HUD"]
-        prev_lda_lines = self.lda_lines
+        prev_lda_lines, prev_lda_nanos = self.lda_lines, self.lda_nanos
         self.lda_lines = hud["LEFT_LINE"] != 0 or hud["RIGHT_LINE"] != 0
-        lkas_pressed |= prev_lda_lines and not self.lda_lines and not any(hud[fault] for fault in LDA_FAULTS)
+        self.lda_nanos = cp_cam.ts_nanos["LKAS_HUD"]["LEFT_LINE"]
+        if prev_lda_lines and not self.lda_lines:
+          # LDW_EXIST is always set, unless the message is empty
+          camera_lost = self.lda_nanos - prev_lda_nanos > LDA_MAX_GAP or hud["LDW_EXIST"] == 0
+          if not camera_lost and not any(hud[fault] for fault in LDA_FAULTS):
+            lkas_pressed = True
 
       if lkas_pressed:
         buttonEvents.extend(create_button_events(1, 0, {1: ButtonType.lkas}) +
