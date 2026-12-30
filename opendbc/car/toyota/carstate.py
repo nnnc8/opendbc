@@ -30,6 +30,8 @@ LDA_FAULTS = ("LDA_UNAVAILABLE", "LDA_UNAVAILABLE_QUIET", "LDA_MALFUNCTION", "LD
 # the camera sends the lane lines every second, and at once when something changes. After a longer gap it may have restarted
 LDA_MAX_GAP = 1.5e9  # ns
 
+ENGINE_STATE_MAX_AGE = 1_000_000_000  # ns, it is sent at 42 Hz
+
 # after reverse or park, the guarded brake hold comes back once the car has gone faster than this
 BRAKEHOLD_REARM_SPEED = 15. * CV.KPH_TO_MS
 # or the driver asks for it by pressing the brake this much harder, this quickly, once stopped. on a recorded 2019 Altis
@@ -337,6 +339,7 @@ class CarState(CarStateBase):
 
         buttonEvents += create_button_events(self.distance_button, prev_distance_button, {1: ButtonType.gapAdjustCruise})
 
+    ret.engineState = self.get_engine_state(cp)
     ret.steeringWheelCar = True if self.CP.brand == "toyota" else False
 
     ret.buttonEvents = buttonEvents
@@ -366,6 +369,15 @@ class CarState(CarStateBase):
 
     self.frame += 1
     return ret
+
+  @staticmethod
+  def get_engine_state(cp):
+    # only for the statistics of a trip, so a car that doesn't send it, or stops sending it, isn't an error
+    engine_nanos = cp.ts_nanos["ENGINE_RPM"]["ENGINE_RUNNING"]
+    if engine_nanos == 0 or cp.ts_nanos["WHEEL_SPEEDS"]["WHEEL_SPEED_FL"] - engine_nanos > ENGINE_STATE_MAX_AGE:
+      return structs.CarState.EngineState.unknown
+    running = cp.vl["ENGINE_RPM"]["ENGINE_RUNNING"] != 0
+    return structs.CarState.EngineState.running if running else structs.CarState.EngineState.off
 
   def update_guarded_brakehold(self, cp, ret) -> bool:
     brake_force = cp.vl["BRAKE"]["BRAKE_FORCE"] if self.brakehold_on_press else 0.
@@ -413,6 +425,7 @@ class CarState(CarStateBase):
   def get_can_parsers(CP):
     pt_messages = [
       ("BLINKERS_STATE", float('nan')),
+      ("ENGINE_RPM", float('nan')),
     ]
 
     if CP.flags & ToyotaFlags.BRAKE_HOLD_ON_PRESS:
