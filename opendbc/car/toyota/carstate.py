@@ -39,6 +39,9 @@ BRAKEHOLD_REARM_SPEED = 15. * CV.KPH_TO_MS
 BRAKEHOLD_PRESS_FORCE = 1500.  # N
 BRAKEHOLD_PRESS_FRAMES = 50
 
+# the foot has to be off the brake for this long before pressing it again lets go, so that easing off for a moment doesn't
+BRAKEHOLD_RELEASE_FRAMES = 30
+
 
 class AccelPersonality:
     sport = 0
@@ -108,7 +111,6 @@ class CarState(CarStateBase):
     self.brakehold_condition_satisfied = False
     self.brakehold_condition_counter = 0
     self.reset_brakehold = False
-    self.prev_brakePressed = True
     self.slope_angle = 0.0
     self.brakehold_on_press = bool(self.CP.flags & ToyotaFlags.BRAKE_HOLD_ON_PRESS.value)
     self.brakehold_guarded = bool(self.CP.flags & ToyotaFlags.BRAKE_HOLD_GUARDED.value)
@@ -116,6 +118,7 @@ class CarState(CarStateBase):
     self.brakehold_manoeuvring = True
     self.brakehold_openpilot_stop = False
     self.brakehold_forces = deque(maxlen=BRAKEHOLD_PRESS_FRAMES)
+    self.brakehold_frames_released = 0
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -365,7 +368,6 @@ class CarState(CarStateBase):
         ret.brakeholdGovernor = False
         self.reset_brakehold = False
         self.brakehold_condition_counter = 0
-      self.prev_brakePressed = ret.brakePressed
 
     self.frame += 1
     return ret
@@ -395,7 +397,7 @@ class CarState(CarStateBase):
 
     if self.brakehold_condition_satisfied and self.slope_angle > -3:
       # pressing the brake again lets go until the car has moved. the driver's foot is on the brake at that moment
-      if self.brakehold_active and ret.brakePressed and not self.prev_brakePressed:
+      if self.brakehold_active and ret.brakePressed and self.brakehold_frames_released >= BRAKEHOLD_RELEASE_FRAMES:
         self.reset_brakehold = True
 
       if ret.brakePressed:
@@ -419,6 +421,7 @@ class CarState(CarStateBase):
       self.reset_brakehold = False
       self.brakehold_condition_counter = 0
       self.brakehold_forces.clear()
+    self.brakehold_frames_released = 0 if ret.brakePressed else self.brakehold_frames_released + 1
     return self.brakehold_active
 
   @staticmethod
