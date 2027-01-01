@@ -138,6 +138,24 @@ class TestBrakeHold:
     car.stop_and_hold(on_press)
 
   @pytest.mark.parametrize("on_press", [False, True])
+  def test_easing_off_for_a_moment_keeps_holding(self, on_press):
+    car = Corolla(on_press)
+    car.stop_and_hold(on_press)
+    for seconds in (0.05, 0.05, 0.29):
+      assert car.drive(seconds)
+      assert car.drive(0.5, force=LIGHT_PRESS)
+    assert car.drive(10.)
+    # and this one is meant
+    assert not car.drive(0.02, force=LIGHT_PRESS)
+
+  @pytest.mark.parametrize("on_press", [False, True])
+  def test_brake_lets_go_after_an_openpilot_stop(self, on_press):
+    car = Corolla(on_press)
+    car.drive(5., engaged=True)
+    assert car.drive(5.)
+    assert not car.drive(0.02, force=LIGHT_PRESS)
+
+  @pytest.mark.parametrize("on_press", [False, True])
   @pytest.mark.parametrize("driver", [{"gas": True}, {"main_on": False}, {"gear": REVERSE}, {"gear": PARK}, {"kph": 1.}, {"slope": -4}])
   def test_lets_go(self, on_press, driver):
     car = Corolla(on_press)

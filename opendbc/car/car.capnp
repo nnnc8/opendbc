@@ -246,6 +246,14 @@ struct CarState {
   meterDimmed @70 :Bool;
   meterBrightness @71 :UInt8;  # percent
 
+  engineState @72 :EngineState;  # a hybrid can drive with the engine off
+
+  enum EngineState {
+    unknown @0;  # the car doesn't say
+    off @1;
+    running @2;
+  }
+
   struct WheelSpeeds {
     # optional wheel speeds
     fl @0 :Float32;

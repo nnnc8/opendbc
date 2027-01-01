@@ -30,12 +30,17 @@ LDA_FAULTS = ("LDA_UNAVAILABLE", "LDA_UNAVAILABLE_QUIET", "LDA_MALFUNCTION", "LD
 # the camera sends the lane lines every second, and at once when something changes. After a longer gap it may have restarted
 LDA_MAX_GAP = 1.5e9  # ns
 
+ENGINE_STATE_MAX_AGE = 1_000_000_000  # ns, it is sent at 42 Hz
+
 # after reverse or park, the guarded brake hold comes back once the car has gone faster than this
 BRAKEHOLD_REARM_SPEED = 15. * CV.KPH_TO_MS
 # or the driver asks for it by pressing the brake this much harder, this quickly, once stopped. on a recorded 2019 Altis
 # Hybrid the force changed by at most 400 N in that time in ordinary stops, and a firm press reached 6400 N
 BRAKEHOLD_PRESS_FORCE = 1500.  # N
 BRAKEHOLD_PRESS_FRAMES = 50
+
+# the foot has to be off the brake for this long before pressing it again lets go, so that easing off for a moment doesn't
+BRAKEHOLD_RELEASE_FRAMES = 30
 
 
 class AccelPersonality:
@@ -106,7 +111,6 @@ class CarState(CarStateBase):
     self.brakehold_condition_satisfied = False
     self.brakehold_condition_counter = 0
     self.reset_brakehold = False
-    self.prev_brakePressed = True
     self.slope_angle = 0.0
     self.brakehold_on_press = bool(self.CP.flags & ToyotaFlags.BRAKE_HOLD_ON_PRESS.value)
     self.brakehold_guarded = bool(self.CP.flags & ToyotaFlags.BRAKE_HOLD_GUARDED.value)
@@ -114,6 +118,7 @@ class CarState(CarStateBase):
     self.brakehold_manoeuvring = True
     self.brakehold_openpilot_stop = False
     self.brakehold_forces = deque(maxlen=BRAKEHOLD_PRESS_FRAMES)
+    self.brakehold_frames_released = 0
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -337,6 +342,7 @@ class CarState(CarStateBase):
 
         buttonEvents += create_button_events(self.distance_button, prev_distance_button, {1: ButtonType.gapAdjustCruise})
 
+    ret.engineState = self.get_engine_state(cp)
     ret.steeringWheelCar = True if self.CP.brand == "toyota" else False
 
     ret.buttonEvents = buttonEvents
@@ -362,10 +368,18 @@ class CarState(CarStateBase):
         ret.brakeholdGovernor = False
         self.reset_brakehold = False
         self.brakehold_condition_counter = 0
-      self.prev_brakePressed = ret.brakePressed
 
     self.frame += 1
     return ret
+
+  @staticmethod
+  def get_engine_state(cp):
+    # only for the statistics of a trip, so a car that doesn't send it, or stops sending it, isn't an error
+    engine_nanos = cp.ts_nanos["ENGINE_RPM"]["ENGINE_RUNNING"]
+    if engine_nanos == 0 or cp.ts_nanos["WHEEL_SPEEDS"]["WHEEL_SPEED_FL"] - engine_nanos > ENGINE_STATE_MAX_AGE:
+      return structs.CarState.EngineState.unknown
+    running = cp.vl["ENGINE_RPM"]["ENGINE_RUNNING"] != 0
+    return structs.CarState.EngineState.running if running else structs.CarState.EngineState.off
 
   def update_guarded_brakehold(self, cp, ret) -> bool:
     brake_force = cp.vl["BRAKE"]["BRAKE_FORCE"] if self.brakehold_on_press else 0.
@@ -383,7 +397,7 @@ class CarState(CarStateBase):
 
     if self.brakehold_condition_satisfied and self.slope_angle > -3:
       # pressing the brake again lets go until the car has moved. the driver's foot is on the brake at that moment
-      if self.brakehold_active and ret.brakePressed and not self.prev_brakePressed:
+      if self.brakehold_active and ret.brakePressed and self.brakehold_frames_released >= BRAKEHOLD_RELEASE_FRAMES:
         self.reset_brakehold = True
 
       if ret.brakePressed:
@@ -407,12 +421,14 @@ class CarState(CarStateBase):
       self.reset_brakehold = False
       self.brakehold_condition_counter = 0
       self.brakehold_forces.clear()
+    self.brakehold_frames_released = 0 if ret.brakePressed else self.brakehold_frames_released + 1
     return self.brakehold_active
 
   @staticmethod
   def get_can_parsers(CP):
     pt_messages = [
       ("BLINKERS_STATE", float('nan')),
+      ("ENGINE_RPM", float('nan')),
     ]
 
     if CP.flags & ToyotaFlags.BRAKE_HOLD_ON_PRESS:
