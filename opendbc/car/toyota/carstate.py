@@ -1,4 +1,5 @@
 import copy
+from collections import deque
 
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, DT_CTRL, create_button_events, structs
@@ -22,6 +23,22 @@ TEMP_STEER_FAULTS = (0, 9, 11, 21, 25)
 # - lka/lta msg drop out: 3 (recoverable)
 # - prolonged high driver torque: 17 (permanent)
 PERM_STEER_FAULTS = (3, 17)
+EPS_ACTIVE = 5  # follows the torque or angle that openpilot asks for
+
+# when the lane lines disappear together with one of these, the camera did it and not the driver
+LDA_FAULTS = ("LDA_UNAVAILABLE", "LDA_UNAVAILABLE_QUIET", "LDA_MALFUNCTION", "LDA_FRONT_CAMERA_BLOCKED", "ADJUSTING_CAMERA", "LDA_MESSAGES")
+# the camera sends the lane lines every second, and at once when something changes. After a longer gap it may have restarted
+LDA_MAX_GAP = 1.5e9  # ns
+
+# after reverse or park, the guarded brake hold comes back once the car has gone faster than this
+BRAKEHOLD_REARM_SPEED = 15. * CV.KPH_TO_MS
+# or the driver asks for it by pressing the brake this much harder, this quickly, once stopped. on a recorded 2019 Altis
+# Hybrid the force changed by at most 400 N in that time in ordinary stops, and a firm press reached 6400 N
+BRAKEHOLD_PRESS_FORCE = 1500.  # N
+BRAKEHOLD_PRESS_FRAMES = 50
+
+# the foot has to be off the brake for this long before pressing it again lets go, so that easing off for a moment doesn't
+BRAKEHOLD_RELEASE_FRAMES = 30
 
 
 class AccelPersonality:
@@ -50,7 +67,12 @@ class CarState(CarStateBase):
     self.accurate_steer_angle_seen = False
     self.angle_offset = FirstOrderFilter(None, 60.0, DT_CTRL, initialized=False)
 
+    self.eps_state_signal = "LTA_STATE" if self.CP.steerControlType == SteerControlType.angle else "LKA_STATE"
+    self.eps_active = False
+
     self.lkas_button = 0
+    self.lda_lines = False
+    self.lda_nanos = 0
     self.distance_button = 0
 
     self.pcm_follow_distance = 0
@@ -87,11 +109,14 @@ class CarState(CarStateBase):
     self.brakehold_condition_satisfied = False
     self.brakehold_condition_counter = 0
     self.reset_brakehold = False
-    self.prev_brakePressed = True
     self.slope_angle = 0.0
-    self.brakehold_state = "idle"
-    self.brakehold_timer = 0
-    self.non_standstill_timer = 0
+    self.brakehold_on_press = bool(self.CP.flags & ToyotaFlags.BRAKE_HOLD_ON_PRESS.value)
+    self.brakehold_guarded = bool(self.CP.flags & ToyotaFlags.BRAKE_HOLD_GUARDED.value)
+    self.brakehold_active = False
+    self.brakehold_manoeuvring = True
+    self.brakehold_openpilot_stop = False
+    self.brakehold_forces = deque(maxlen=BRAKEHOLD_PRESS_FRAMES)
+    self.brakehold_frames_released = 0
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -109,6 +134,8 @@ class CarState(CarStateBase):
                         cp.vl["BODY_CONTROL_STATE"]["DOOR_OPEN_RL"], cp.vl["BODY_CONTROL_STATE"]["DOOR_OPEN_RR"]])
     ret.seatbeltUnlatched = cp.vl["BODY_CONTROL_STATE"]["SEATBELT_DRIVER_UNLATCHED"] != 0
     ret.parkingBrake = cp.vl["BODY_CONTROL_STATE"]["PARKING_BRAKE"] == 1
+    ret.meterDimmed = cp.vl["BODY_CONTROL_STATE"]["METER_DIMMED"] == 1
+    ret.meterBrightness = min(int(cp.vl["BODY_CONTROL_STATE_2"]["METER_SLIDER_BRIGHTNESS_PCT"]), 100)
 
     ret.brakePressed = cp.vl["BRAKE_MODULE"]["BRAKE_PRESSED"] != 0
     #ret.brakeHoldActive = cp.vl["ESP_CONTROL"]["BRAKE_HOLD_ACTIVE"] == 1
@@ -215,6 +242,7 @@ class CarState(CarStateBase):
     # Check EPS LKA/LTA fault status
     ret.steerFaultTemporary = cp.vl["EPS_STATUS"]["LKA_STATE"] in TEMP_STEER_FAULTS
     ret.steerFaultPermanent = cp.vl["EPS_STATUS"]["LKA_STATE"] in PERM_STEER_FAULTS
+    self.eps_active = cp.vl["EPS_STATUS"][self.eps_state_signal] == EPS_ACTIVE
 
     if self.CP.steerControlType == SteerControlType.angle:
       ret.steerFaultTemporary = ret.steerFaultTemporary or cp.vl["EPS_STATUS"]["LTA_STATE"] in TEMP_STEER_FAULTS
@@ -283,8 +311,22 @@ class CarState(CarStateBase):
         prev_lkas_button = self.lkas_button
         self.lkas_button = cp_cam.vl["LKAS_HUD"]["LDA_ON_MESSAGE"]
 
-      # Cycles between 1 and 2 when pressing the button, then rests back at 0 after ~3s
-      if self.lkas_button != 0 and self.lkas_button != prev_lkas_button:
+      # The message only comes when the press turns the lane departure alert of the car on, and rests back at 0 after a few seconds
+      lkas_pressed = self.lkas_button != 0 and self.lkas_button != prev_lkas_button
+
+      if self.CP.carFingerprint in TSS2_CAR:
+        # A press that turns it off only takes the lane lines away
+        hud = cp_cam.vl["LKAS_HUD"]
+        prev_lda_lines, prev_lda_nanos = self.lda_lines, self.lda_nanos
+        self.lda_lines = hud["LEFT_LINE"] != 0 or hud["RIGHT_LINE"] != 0
+        self.lda_nanos = cp_cam.ts_nanos["LKAS_HUD"]["LEFT_LINE"]
+        if prev_lda_lines and not self.lda_lines:
+          # LDW_EXIST is always set, unless the message is empty
+          camera_lost = self.lda_nanos - prev_lda_nanos > LDA_MAX_GAP or hud["LDW_EXIST"] == 0
+          if not camera_lost and not any(hud[fault] for fault in LDA_FAULTS):
+            lkas_pressed = True
+
+      if lkas_pressed:
         buttonEvents.extend(create_button_events(1, 0, {1: ButtonType.lkas}) +
                             create_button_events(0, 1, {1: ButtonType.lkas}))
 
@@ -306,59 +348,80 @@ class CarState(CarStateBase):
     if self.AutomaticBrakeHold and self.CP.carFingerprint in (TSS2_CAR - RADAR_ACC_CAR) \
        and (self.CP.flags & ToyotaFlags.HYBRID.value) and not (self.CP.flags & ToyotaFlags.SECOC.value):
       self.stock_aeb = copy.copy(cp_cam.vl["PRE_COLLISION_2"])
+      self.brakehold_condition_satisfied = ret.standstill and ret.cruiseState.available and not ret.gasPressed and not \
+                                           ret.cruiseState.enabled and (ret.gearShifter not in (self.GearShifter.reverse,
+                                           self.GearShifter.park))
       self.slope_angle = cp.vl["VSC1S07"]["ASLP"] # filtered pitch estimate from the car, negative is a downward slope
-
-      satisfied = (ret.standstill and
-                   ret.brakePressed and
-                   not ret.gasPressed and
-                   ret.cruiseState.available and
-                   not ret.cruiseState.enabled and
-                   (ret.gearShifter not in (self.GearShifter.reverse, self.GearShifter.park)))
-
-      if self.brakehold_state == "idle":
-        if satisfied:
-          self.brakehold_state = "arming"
-          self.brakehold_timer = 0
-      elif self.brakehold_state == "arming":
-        if not satisfied:
-          self.brakehold_state = "idle"
-          self.brakehold_timer = 0
+      if self.brakehold_on_press or self.brakehold_guarded:
+        ret.brakeholdGovernor = self.update_guarded_brakehold(cp, ret)
+      elif self.brakehold_condition_satisfied and self.slope_angle > -3:
+        if self.brakehold_condition_counter > self.time_to_brakehold and not self.reset_brakehold:
+          ret.brakeholdGovernor = True
         else:
-          self.brakehold_timer += 1
-          if self.brakehold_timer >= 100: # 1.0 second at 100Hz
-            self.brakehold_state = "latched"
-            self.brakehold_timer = 0
-            self.non_standstill_timer = 0
-      elif self.brakehold_state == "latched":
-        # Check explicit release conditions
-        release = (ret.gasPressed or
-                   ret.cruiseState.enabled or
-                   (ret.gearShifter in (self.GearShifter.reverse, self.GearShifter.park)))
-        
-        # Safe release: if vehicle clearly leaves standstill for > 0.3s
-        if not ret.standstill:
-          self.non_standstill_timer += 1
-          if self.non_standstill_timer >= 30: # 0.3 seconds at 100Hz
-            release = True
-        else:
-          self.non_standstill_timer = 0
+          ret.brakeholdGovernor = False
 
-        if release:
-          self.brakehold_state = "idle"
-          self.brakehold_timer = 0
-          self.non_standstill_timer = 0
-
-      ret.brakeholdGovernor = (self.brakehold_state == "latched")
-      self.prev_brakePressed = ret.brakePressed
+        self.brakehold_condition_counter += 1
+      else:
+        ret.brakeholdGovernor = False
+        self.reset_brakehold = False
+        self.brakehold_condition_counter = 0
 
     self.frame += 1
     return ret
+
+  def update_guarded_brakehold(self, cp, ret) -> bool:
+    brake_force = cp.vl["BRAKE"]["BRAKE_FORCE"] if self.brakehold_on_press else 0.
+
+    if ret.gearShifter in (self.GearShifter.reverse, self.GearShifter.park):
+      self.brakehold_manoeuvring = True
+    elif ret.vEgoRaw > BRAKEHOLD_REARM_SPEED or ret.cruiseState.enabled:
+      self.brakehold_manoeuvring = False
+
+    # openpilot brought the car to this stop: take over from it even if the driver never touches the brake
+    if not ret.standstill:
+      self.brakehold_openpilot_stop = False
+    elif ret.cruiseState.enabled:
+      self.brakehold_openpilot_stop = True
+
+    if self.brakehold_condition_satisfied and self.slope_angle > -3:
+      # pressing the brake again lets go until the car has moved. the driver's foot is on the brake at that moment
+      if self.brakehold_active and ret.brakePressed and self.brakehold_frames_released >= BRAKEHOLD_RELEASE_FRAMES:
+        self.reset_brakehold = True
+
+      if ret.brakePressed:
+        self.brakehold_forces.append(brake_force)
+      else:
+        self.brakehold_forces.clear()
+
+      stopped_long_enough = self.brakehold_condition_counter > self.time_to_brakehold
+      if self.reset_brakehold:
+        self.brakehold_active = False
+      elif self.brakehold_openpilot_stop:
+        self.brakehold_active |= stopped_long_enough
+      elif self.brakehold_on_press:
+        self.brakehold_active |= ret.brakePressed and brake_force - min(self.brakehold_forces) > BRAKEHOLD_PRESS_FORCE
+      else:
+        self.brakehold_active |= stopped_long_enough and ret.brakePressed and not self.brakehold_manoeuvring
+
+      self.brakehold_condition_counter += 1
+    else:
+      self.brakehold_active = False
+      self.reset_brakehold = False
+      self.brakehold_condition_counter = 0
+      self.brakehold_forces.clear()
+    self.brakehold_frames_released = 0 if ret.brakePressed else self.brakehold_frames_released + 1
+    return self.brakehold_active
 
   @staticmethod
   def get_can_parsers(CP):
     pt_messages = [
       ("BLINKERS_STATE", float('nan')),
     ]
+
+    if CP.flags & ToyotaFlags.BRAKE_HOLD_ON_PRESS:
+      # a car that doesn't send this never holds, instead of having a CAN error. asking for it from the start also matters:
+      # otherwise the first value is 0, and the one after it looks like a hard press
+      pt_messages.append(("BRAKE", float('nan')))
 
     parsers = {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, 0),
